@@ -1,0 +1,300 @@
+import asyncio
+import logging
+from aiogram import Bot, Dispatcher, F, types
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.exceptions import TelegramBadRequest
+
+# --- НАСТРОЙКА ЛОГИРОВАНИЯ ---
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - [%(levelname)s] - %(name)s - (%(filename)s:%(lineno)d) - %(message)s"
+)
+logger = logging.getLogger("BRGroupBot")
+
+# --- КОНФИГУРАЦИЯ БОТА ---
+BOT_TOKEN = "8035145993:AAE3LxxqsrphFpRI5aomzzIrm_Y9MHJC4uM"
+
+REQUIRED_CHANNEL = "@brgroup_chats"
+ADMINS_CHAT = "@brgroup_admins"
+APPLICATIONS_CHAT = "@ssksaad"
+SUPPORT_CHAT = "@ggssees"
+
+FRIENDS_LINK = "https://t.me/brgroup_frends"
+NETWORKS_LINK = "https://t.me/brgroup_chat"
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+
+
+class FormStates(StatesGroup):
+    waiting_for_complaint = State()
+    waiting_for_application = State()
+    waiting_for_support = State()
+
+
+async def check_subscription(user_id: int) -> bool:
+    logger.info(f"Проверка подписки пользователя ID: {user_id} на канал {REQUIRED_CHANNEL}")
+    try:
+        member = await bot.get_chat_member(chat_id=REQUIRED_CHANNEL, user_id=user_id)
+        is_sub = member.status in ["creator", "administrator", "member"]
+        logger.info(f"Результат проверки подписки для ID {user_id}: status={member.status}, is_sub={is_sub}")
+        return is_sub
+    except Exception as e:
+        logger.error(f"Ошибка при проверке подписки для ID {user_id}: {e}", exc_info=True)
+        return False
+
+
+def get_sub_keyboard():
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        types.InlineKeyboardButton(
+            text="Подписаться на канал",
+            url=f"https://t.me/{REQUIRED_CHANNEL.replace('@', '')}",
+        )
+    )
+    builder.row(
+        types.InlineKeyboardButton(
+            text="Я подписался", callback_data="check_sub"
+        )
+    )
+    return builder.as_markup()
+
+
+# --- ГЛАВНАЯ КЛАВИАТУРА С ПРЕМИУМ ЭМОДЗИ ---
+def get_main_keyboard():
+    logger.info("Формирование главной инлайн-клавиатуры с премиум-эмодзи...")
+    builder = InlineKeyboardBuilder()
+
+    btn1 = types.InlineKeyboardButton(
+        text="ЖАЛОБА НА АДМИНА",
+        callback_data="menu_complaint",
+        icon_custom_emoji_id="5260342697075416641"
+    )
+    btn2 = types.InlineKeyboardButton(
+        text="ПОДАЧА НА АДМИНА",
+        callback_data="menu_application",
+        icon_custom_emoji_id="5260268501515377807"
+    )
+    btn3 = types.InlineKeyboardButton(
+        text="ТЕХНИЧЕСКАЯ ПОДДЕРЖКА",
+        callback_data="menu_support",
+        icon_custom_emoji_id="5258096772776991776"
+    )
+    btn4 = types.InlineKeyboardButton(
+        text="СЕТКА ЧАТОВ",
+        url=NETWORKS_LINK,
+        icon_custom_emoji_id="5258330865674494479"
+    )
+    btn5 = types.InlineKeyboardButton(
+        text="НАШИ ДРУЗЬЯ",
+        url=FRIENDS_LINK,
+        style="primary",
+        icon_custom_emoji_id="5258011929993026890"
+    )
+
+    builder.row(btn1)
+    builder.row(btn2)
+    builder.row(btn3)
+    builder.row(btn4)
+    builder.row(btn5)
+
+    return builder.as_markup()
+
+
+def get_back_keyboard():
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        types.InlineKeyboardButton(
+            text="Назад в меню", callback_data="back_to_menu"
+        )
+    )
+    return builder.as_markup()
+
+
+@dp.message(CommandStart())
+async def cmd_start(message: types.Message, state: FSMContext):
+    user = message.from_user
+    logger.info(f"Получена команда /start от @{user.username} (ID: {user.id})")
+    await state.clear()
+    
+    is_subscribed = await check_subscription(user.id)
+
+    if not is_subscribed:
+        logger.warning(f"Пользователь ID {user.id} не подписан. Отправка запроса на подписку.")
+        await message.answer(
+            "Для использования бота необходимо подписаться на наш канал!",
+            reply_markup=get_sub_keyboard(),
+        )
+        return
+
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        types.InlineKeyboardButton(
+            text="НАЧАТЬ",
+            callback_data="start_menu",
+            style="primary"
+        )
+    )
+
+    await message.answer(
+        "Добро пожаловать в основной бот BRGROUP! В нём вы сможете найти множество тем, которые вас интересуют.",
+        reply_markup=builder.as_markup(),
+    )
+
+
+@dp.callback_query(F.data == "check_sub")
+async def process_check_sub(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    logger.info(f"Пользователь ID {user_id} нажал кнопку 'Я подписался'")
+    
+    is_subscribed = await check_subscription(user_id)
+    if is_subscribed:
+        logger.info(f"Подписка подтверждена для ID {user_id}")
+        await callback.answer("Спасибо за подписку!")
+        await cmd_start(callback.message, state)
+    else:
+        logger.warning(f"Пользователь ID {user_id} нажал проверку, но всё ещё не подписан")
+        await callback.answer("Вы всё ещё не подписались на канал!", show_alert=True)
+
+
+@dp.callback_query(F.data == "start_menu")
+@dp.callback_query(F.data == "back_to_menu")
+async def show_main_menu(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    logger.info(f"Отображение главного меню пользователю ID {user_id} (действие: {callback.data})")
+    await state.clear()
+    
+    text = "Выберите нужный вам раздел ниже! Если остались вопросы, обращайтесь @Striperss"
+    
+    try:
+        await callback.message.answer(text, reply_markup=get_main_keyboard())
+        logger.info(f"Главное меню успешно отправлено пользователю ID {user_id}")
+    except TelegramBadRequest as e:
+        logger.error(f"Telegram BadRequest при отправке главного меню: {e}", exc_info=True)
+    except Exception as e:
+        logger.error(f"Неизвестная ошибка при отправке главного меню: {e}", exc_info=True)
+        
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "menu_complaint")
+async def process_complaint_start(callback: types.CallbackQuery, state: FSMContext):
+    logger.info(f"Пользователь ID {callback.from_user.id} перешёл в раздел 'ЖАЛОБА НА АДМИНА'")
+    await state.set_state(FormStates.waiting_for_complaint)
+    await callback.message.answer(
+        "Опишите подробно ситуацию, которая произошла, с добавлением ссылки на сообщение и юзернейма админа!",
+        reply_markup=get_back_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.message(FormStates.waiting_for_complaint)
+async def process_complaint_submit(message: types.Message, state: FSMContext):
+    user = message.from_user
+    logger.info(f"Получена жалоба от @{user.username} (ID: {user.id})")
+    
+    complaint_text = (
+        f"🚨 <b>Новая жалоба на админа!</b>\n\n"
+        f"От кого: @{user.username or 'без юзернейма'} (ID: <code>{user.id}</code>)\n"
+        f"Текст жалобы:\n{message.text}"
+    )
+    try:
+        await bot.send_message(ADMINS_CHAT, complaint_text, parse_mode="HTML")
+        logger.info(f"Жалоба от ID {user.id} успешно отправлена в чат {ADMINS_CHAT}")
+        await message.answer("Ваша жалоба принята в рассмотрение!", reply_markup=get_back_keyboard())
+    except Exception as e:
+        logger.error(f"Не удалось отправить жалобу в чат {ADMINS_CHAT}: {e}", exc_info=True)
+        await message.answer("Произошла ошибка при отправке жалобы. Попробуйте позже.")
+        
+    await state.clear()
+
+
+@dp.callback_query(F.data == "menu_application")
+async def process_application_start(callback: types.CallbackQuery, state: FSMContext):
+    logger.info(f"Пользователь ID {callback.from_user.id} перешёл в раздел 'ПОДАЧА НА АДМИНА'")
+    await state.set_state(FormStates.waiting_for_application)
+    text = (
+        "Заполните анкету по форме ниже:\n\n"
+        "1. Ваш юзернейм.\n"
+        "2. Ваш возраст.\n"
+        "3. Почему выбрали нас?\n"
+        "4. Были ли наказания в чате, если да то какие?"
+    )
+    await callback.message.answer(text, reply_markup=get_back_keyboard())
+    await callback.answer()
+
+
+@dp.message(FormStates.waiting_for_application)
+async def process_application_submit(message: types.Message, state: FSMContext):
+    user = message.from_user
+    logger.info(f"Получена заявка на админку от @{user.username} (ID: {user.id})")
+    
+    app_text = (
+        f"📝 <b>Новая заявка на админку!</b>\n\n"
+        f"От кого: @{user.username or 'без юзернейма'} (ID: <code>{user.id}</code>)\n\n"
+        f"Анкета:\n{message.text}"
+    )
+    try:
+        await bot.send_message(APPLICATIONS_CHAT, app_text, parse_mode="HTML")
+        logger.info(f"Заявка от ID {user.id} успешно отправлена в чат {APPLICATIONS_CHAT}")
+        await message.answer("Ваша заявка находится в рассмотрении!", reply_markup=get_back_keyboard())
+    except Exception as e:
+        logger.error(f"Не удалось отправить заявку в чат {APPLICATIONS_CHAT}: {e}", exc_info=True)
+        await message.answer("Произошла ошибка при отправке заявки.")
+        
+    await state.clear()
+
+
+@dp.callback_query(F.data == "menu_support")
+async def process_support_start(callback: types.CallbackQuery, state: FSMContext):
+    logger.info(f"Пользователь ID {callback.from_user.id} перешёл в 'ТЕХНИЧЕСКАЯ ПОДДЕРЖКА'")
+    await state.set_state(FormStates.waiting_for_support)
+    await callback.message.answer(
+        "Опишите суть возникшей проблемы и вставьте ссылку на сообщение, либо прикрепите фото.",
+        reply_markup=get_back_keyboard(),
+    )
+    await callback.answer()
+
+
+@dp.message(FormStates.waiting_for_support)
+async def process_support_submit(message: types.Message, state: FSMContext):
+    user = message.from_user
+    logger.info(f"Получено обращение в техподдержку от @{user.username} (ID: {user.id})")
+    caption = f"\n\n📩 <b>Обращение от</b> @{user.username or 'пользователя'} (ID: <code>{user.id}</code>)"
+    
+    try:
+        if message.text:
+            await bot.send_message(SUPPORT_CHAT, message.text + caption, parse_mode="HTML")
+        elif message.photo:
+            await bot.send_photo(
+                SUPPORT_CHAT,
+                photo=message.photo[-1].file_id,
+                caption=(message.caption or "") + caption,
+                parse_mode="HTML",
+            )
+        else:
+            await message.forward(SUPPORT_CHAT)
+            
+        logger.info(f"Обращение от ID {user.id} отправлено в поддержку {SUPPORT_CHAT}")
+        await message.answer("Ожидайте ответа специалиста.", reply_markup=get_back_keyboard())
+    except Exception as e:
+        logger.error(f"Не удалось отправить обращение в поддержку {SUPPORT_CHAT}: {e}", exc_info=True)
+        await message.answer("Ошибка при отправке обращения.")
+        
+    await state.clear()
+
+
+async def main():
+    logger.info("Успешный старт! Запуск polling...")
+    try:
+        await dp.start_polling(bot)
+    except Exception as e:
+        logger.critical(f"Критическая ошибка работы бота: {e}", exc_info=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
